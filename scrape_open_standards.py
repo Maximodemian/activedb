@@ -11,7 +11,8 @@ Requiere Java si usás tabula-py (recomendado para PDFs con tablas).
 USO (ejemplos):
   python scrape_open_standards.py --only-download
   python scrape_open_standards.py --run usa_2024_2028_age_group --upsert
-  python scrape_open_standards.py --run cadda_minimas_2023_2024 --upsert
+  python scrape_open_standards.py --run usa_2024_2028_age_group --input-pdf /path/to/standards.pdf
+  python scrape_open_standards.py --run cadda_minimas_2023_2024
 
 ENV (para upsert):
   SUPABASE_URL=https://<project>.supabase.co
@@ -19,13 +20,14 @@ ENV (para upsert):
 
 Mejora v1.1:
   - Reporte final (qué hizo y qué no) con warnings.
-  - Fallback para USA: si lattice no extrae filas, reintenta en modo stream.
+  - Fallback para USA: si lattice no cumple la cobertura esperada, reintenta en modo stream.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -86,6 +88,7 @@ STYLE_MAP_USA = {
     "BACK": "Backstroke",
     "BR": "Breaststroke",
     "BREAST": "Breaststroke",
+    "FL": "Butterfly",
     "FLY": "Butterfly",
     "IM": "IM",
     "MEDLEY": "IM",
@@ -216,80 +219,100 @@ def _save_debug_tables(dfs: List["pd.DataFrame"], debug_dir: Path) -> None:
     for i, df in enumerate(dfs):
         try:
             df.to_csv(debug_dir / f"table_{i:03d}.csv", index=False)
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"No se pudo guardar la tabla de depuración {i}: {exc}", file=sys.stderr)
 
 
 def _parse_usa_from_dfs(dfs: List["pd.DataFrame"], meta: Dict[str, Any]) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
-
+    event_pattern = re.compile(r"^(\d+)\s+(FR|BK|BR|FL|FLY|IM)\s+(SCY|SCM|LCM)$", re.I)
+    age_pattern = re.compile(r"\b(10\s*&\s*under|11\s*-\s*12|13\s*-\s*14|15\s*-\s*16|17\s*-\s*18)\s+(girls|boys)\b", re.I)
+    time_pattern = re.compile(r"\b(?:\d{1,2}:)?\d{1,2}\.\d{2}\b")
+    levels = ["B", "BB", "A", "AA", "AAA", "AAAA"]
     for df in dfs:
         if df is None or df.empty:
             continue
-
-        cols = [str(c).strip() for c in df.columns]
-        joined_cols = " | ".join(cols).upper()
-
-        has_event = any("EVENT" in str(c).upper() for c in cols) or "EVENT" in joined_cols
-
-        df_str = df.astype(str)
-        has_course_anywhere = df_str.apply(
-            lambda r: r.str.contains(r"\bSCY\b|\bSCM\b|\bLCM\b", case=False, regex=True).any(),
-            axis=1,
-        ).any()
-
-        if not has_event and not has_course_anywhere:
-            continue
-
+        ages: List[str] = []
         for _, r in df.iterrows():
-            cells = [str(x).strip() for x in r.tolist()]
-            line = " ".join(cells).replace("  ", " ").strip()
-
-            m = re.search(r"(\d+)\s*(FR|BK|BR|FLY|IM)\s*(SCY|SCM|LCM)", line, re.IGNORECASE)
-            if not m:
+            cells = ["" if pd.isna(x) else str(x).strip() for x in r.tolist()]
+            headings = [(i, age, gender) for i, cell in enumerate(cells)
+                        for age, gender in age_pattern.findall(cell)]
+            if headings:
+                groups = {re.sub(r"\s+", "", age.lower()) for _, age, _ in headings}
+                genders = [gender.lower() for _, _, gender in headings]
+                event_headers = [i for i, cell in enumerate(cells) if cell.lower() == "event"]
+                if (len(groups) != 1 or genders != ["girls", "boys"] or len(event_headers) != 1
+                        or not headings[0][0] < event_headers[0] < headings[1][0]):
+                    raise ValueError("Encabezado USA de edad/género incompleto o ambiguo.")
+                group = groups.pop()
+                ages = ["10"] if group == "10&under" else group.split("-")
                 continue
-
-            dist = int(m.group(1))
-            estilo = STYLE_MAP_USA.get(m.group(2).upper(), m.group(2).upper())
-            curso = norm_course(m.group(3).upper())
-
-            level_candidates = [c for c in cols if re.fullmatch(r"A{1,4}|B{1,2}", str(c).strip().upper() or "X")]
-            if not level_candidates:
-                level_candidates = ["B", "BB", "A", "AA", "AAA", "AAAA"]
-
-            times: List[float] = []
-            for x in cells:
-                t = parse_time_to_seconds(x)
-                if t is not None:
-                    times.append(t)
-
-            if not times:
+            events = [(i, event_pattern.fullmatch(cell)) for i, cell in enumerate(cells)]
+            events = [(i, match) for i, match in events if match]
+            if not events:
                 continue
-
-            for j in range(min(len(times), len(level_candidates))):
-                rows.append(
-                    {
-                        "ciclo": meta.get("ciclo"),
-                        "genero": meta.get("genero") or None,  # TODO: inferir desde encabezados
-                        "edad": meta.get("edad") or None,      # TODO: inferir desde encabezados
-                        "estilo": estilo,
-                        "distancia_m": dist,
-                        "curso": curso,
-                        "nivel": level_candidates[j],
-                        "tiempo_s": times[j],
-                        "season_year": meta.get("season_year"),
-                        "standard_type": meta.get("standard_type"),
-                    }
-                )
-
+            if len(events) != 1 or not ages:
+                raise ValueError("Prueba USA sin encabezado de edad/género válido.")
+            event_index, match = events[0]
+            sides = [
+                ("F", levels, time_pattern.findall(" ".join(cells[:event_index]))),
+                ("M", list(reversed(levels)), time_pattern.findall(" ".join(cells[event_index + 1:]))),
+            ]
+            for gender, order, times in sides:
+                if len(times) != len(levels):
+                    raise ValueError(f"Prueba USA {match.group(0)}: se esperaban seis tiempos para {gender}.")
+                seconds = [parse_time_to_seconds(value) for value in times]
+                if any(value is None or value <= 0 for value in seconds):
+                    raise ValueError(f"Prueba USA {match.group(0)}: tiempo inválido.")
+                ordered = all(a > b for a, b in zip(seconds, seconds[1:])) if gender == "F" else all(a < b for a, b in zip(seconds, seconds[1:]))
+                if not ordered:
+                    raise ValueError(f"Prueba USA {match.group(0)}: orden de niveles inesperado.")
+                for age in ages:
+                    for level, time_s in zip(order, seconds):
+                        rows.append({
+                            "ciclo": meta.get("ciclo"), "genero": gender, "edad": age,
+                            "estilo": STYLE_MAP_USA[match.group(2).upper()],
+                            "distancia_m": int(match.group(1)), "curso": match.group(3).upper(),
+                            "nivel": level, "tiempo_s": time_s,
+                            "season_year": meta.get("season_year"),
+                            "standard_type": meta.get("standard_type"),
+                        })
     return rows
+
+
+def validate_usa_coverage(rows: List[Dict[str, Any]]) -> None:
+    levels = {"B", "BB", "A", "AA", "AAA", "AAAA"}
+    for gender in ("F", "M"):
+        for age in map(str, range(10, 19)):
+            for course in ("SCY", "SCM", "LCM"):
+                group = [r for r in rows if r["genero"] == gender and r["edad"] == age and r["curso"] == course]
+                events = {(r["distancia_m"], r["estilo"]) for r in group}
+                distances = (50, 100) if age == "10" else (50, 100, 200)
+                expected = {(distance, style) for distance in distances
+                            for style in ("Freestyle", "Backstroke", "Breaststroke", "Butterfly")}
+                expected.add((200, "Freestyle"))
+                expected.add((200, "IM"))
+                expected.add((500 if course == "SCY" else 400, "Freestyle"))
+                if age != "10":
+                    expected.update({(400, "IM"), (1000 if course == "SCY" else 800, "Freestyle"),
+                                     (1650 if course == "SCY" else 1500, "Freestyle")})
+                if age in ("10", "11", "12") and course != "LCM":
+                    expected.add((100, "IM"))
+                if events != expected:
+                    raise ValueError(f"USA: cobertura incompleta o inesperada para {gender}, edad {age}, {course}: "
+                                     f"faltan {sorted(expected - events)}; sobran {sorted(events - expected)}.")
+                for event in expected:
+                    event_levels = {r["nivel"] for r in group
+                                    if (r["distancia_m"], r["estilo"]) == event}
+                    if event_levels != levels:
+                        raise ValueError(f"USA: niveles incompletos para {gender}, edad {age}, {course}, {event}.")
 
 
 def parse_usa_pdf(pdf_path: Path, meta: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], str]:
     """
     Parser heurístico para USA Motivational Standards PDF.
     - Intenta primero lattice=True.
-    - Si devuelve 0 filas, reintenta con stream=True.
+    - Si la cobertura es incompleta o inválida, reintenta con stream=True.
     Deja debug CSV en:
       out/debug/usa/lattice  y  out/debug/usa/stream
     """
@@ -298,14 +321,18 @@ def parse_usa_pdf(pdf_path: Path, meta: Dict[str, Any]) -> Tuple[List[Dict[str, 
     # 1) lattice
     dfs_lattice = tabula.read_pdf(str(pdf_path), pages="all", multiple_tables=True, lattice=True)
     _save_debug_tables(dfs_lattice, Path("out/debug/usa/lattice"))
-    rows = _parse_usa_from_dfs(dfs_lattice, meta)
-    if rows:
+    try:
+        rows = _parse_usa_from_dfs(dfs_lattice, meta)
+        validate_usa_coverage(rows)
         return rows, "lattice"
+    except ValueError as exc:
+        print(f"USA lattice incompleto: {exc}; se intentará stream.", file=sys.stderr)
 
     # 2) stream fallback
     dfs_stream = tabula.read_pdf(str(pdf_path), pages="all", multiple_tables=True, stream=True)
     _save_debug_tables(dfs_stream, Path("out/debug/usa/stream"))
     rows2 = _parse_usa_from_dfs(dfs_stream, meta)
+    validate_usa_coverage(rows2)
     return rows2, "stream"
 
 
@@ -391,15 +418,33 @@ def parse_cadda_pdf(pdf_path: Path, meta: Dict[str, Any]) -> List[Dict[str, Any]
 # Utilidades
 # =========================
 def dedup(rows: List[Dict[str, Any]], key_fields: List[str]) -> List[Dict[str, Any]]:
-    seen = set()
+    seen: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
     out = []
     for r in rows:
         k = tuple((r.get(f) or "") for f in key_fields)
         if k in seen:
+            if seen[k] != r:
+                raise ValueError(f"Filas contradictorias para la misma identidad: {k}")
             continue
-        seen.add(k)
+        seen[k] = r
         out.append(r)
     return out
+
+
+def validate_rows(rows: List[Dict[str, Any]], key_fields: List[str]) -> Optional[str]:
+    for index, row in enumerate(rows, start=1):
+        missing = [field for field in key_fields if row.get(field) is None or str(row[field]).strip() == ""]
+        if missing:
+            return f"Fila {index}: faltan campos de identidad: {', '.join(missing)}"
+        if row.get("genero") not in ("F", "M"):
+            return f"Fila {index}: género no identificado."
+        try:
+            time_s = float(row.get("tiempo_s"))
+        except (TypeError, ValueError):
+            return f"Fila {index}: tiempo inválido."
+        if not math.isfinite(time_s) or time_s <= 0:
+            return f"Fila {index}: tiempo inválido."
+    return None
 
 
 def print_summary(
@@ -417,13 +462,16 @@ def print_summary(
     print("-" * 78)
 
     for rep in reports:
-        print(f"[{rep.status}] {rep.key} ({rep.kind})")
+        status = "OK" if only_download and rep.downloaded and not rep.upsert_error else rep.status
+        print(f"[{status}] {rep.key} ({rep.kind})")
         print(f"  url: {rep.url}")
         if rep.downloaded:
             kb = rep.pdf_bytes / 1024 if rep.pdf_bytes else 0
             print(f"  pdf: {rep.pdf_path}  ({kb:.1f} KB)")
         else:
             print("  pdf: (no descargado)")
+        if rep.upsert_error:
+            print(f"  error: {rep.upsert_error}")
 
         if not only_download:
             print(f"  parse: rows={rep.parsed_rows}  mode={rep.parse_mode or '-'}  dedup={rep.dedup_rows}")
@@ -455,7 +503,7 @@ def print_summary(
     print("=" * 78)
 
     # Señalización útil para CI
-    warn_any = any(r.status == "WARN" for r in reports)
+    warn_any = not only_download and any(r.status == "WARN" for r in reports)
     fail_any = any(r.status == "FAIL" for r in reports)
     if fail_any:
         print("NOTA: Hubo FAIL. Revisá errores arriba.")
@@ -469,10 +517,19 @@ def print_summary(
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", choices=sorted(SOURCES.keys()), help="Fuente a correr (o todas si omitís)")
-    ap.add_argument("--only-download", action="store_true", help="Solo descarga PDFs (no parsea ni upsertea)")
-    ap.add_argument("--upsert", action="store_true", help="Hace upsert a Supabase")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--only-download", action="store_true", help="Solo descarga PDFs (no parsea ni upsertea)")
+    mode.add_argument("--upsert", action="store_true", help="Hace upsert a Supabase")
     ap.add_argument("--outdir", default="out/pdfs", help="Carpeta de descarga")
+    ap.add_argument("--input-pdf", type=Path, help="Analizar un PDF local sin descargar ni escribir")
     args = ap.parse_args()
+
+    if args.input_pdf and (not args.run or args.upsert or args.only_download):
+        ap.error("--input-pdf requiere --run y no admite --upsert ni --only-download.")
+    if args.upsert and args.run != "usa_2024_2028_age_group":
+        print("FATAL: --upsert requiere seleccionar solo usa_2024_2028_age_group; "
+              "la carga CADDA histórica está deshabilitada.", file=sys.stderr)
+        return 1
 
     t0 = time.time()
 
@@ -483,12 +540,18 @@ def main() -> int:
 
     for key in runs:
         src = SOURCES[key]
-        pdf_path = outdir / src["out_name"]
-        rep = SourceReport(key=key, kind=src["kind"], url=src["url"], pdf_path=pdf_path)
+        pdf_path = args.input_pdf if args.input_pdf else outdir / src["out_name"]
+        rep = SourceReport(key=key, kind=src["kind"],
+                           url=str(pdf_path) if args.input_pdf else src["url"], pdf_path=pdf_path)
 
-        print(f"\n==> {key}: descargando {src['url']}")
+        print(f"\n==> {key}: {'analizando PDF local' if args.input_pdf else 'descargando'} {rep.url}")
         try:
-            _, nbytes = http_get(src["url"], pdf_path)
+            if args.input_pdf:
+                if not pdf_path.is_file():
+                    raise ValueError(f"No existe el PDF local: {pdf_path}")
+                nbytes = pdf_path.stat().st_size
+            else:
+                _, nbytes = http_get(src["url"], pdf_path)
             rep.downloaded = True
             rep.pdf_bytes = nbytes
             print(f"OK -> {pdf_path}")
@@ -529,14 +592,10 @@ def main() -> int:
         reports.append(rep)
 
     # Dedup simple en memoria (no reemplaza la UNIQUE de SQL)
-    usa_rows = dedup(
-        all_rows_by_table["standards_usa"],
-        ["standard_type", "season_year", "genero", "edad", "estilo", "distancia_m", "curso", "nivel"],
-    )
-    cadda_rows = dedup(
-        all_rows_by_table["standards_cadda"],
-        ["genero", "categoria", "estilo", "distancia_m", "curso", "tipo_marca", "año", "target_meet"],
-    )
+    usa_key = ["standard_type", "season_year", "genero", "edad", "estilo", "distancia_m", "curso", "nivel"]
+    cadda_key = ["genero", "categoria", "estilo", "distancia_m", "curso", "tipo_marca", "año", "target_meet"]
+    usa_rows = dedup(all_rows_by_table["standards_usa"], usa_key)
+    cadda_rows = dedup(all_rows_by_table["standards_cadda"], cadda_key)
 
     # Asignamos dedup por kind a los reports (hoy 1 a 1, pero soporta varios)
     for rep in reports:
@@ -545,11 +604,16 @@ def main() -> int:
         elif rep.kind == "cadda":
             rep.dedup_rows = len(cadda_rows)
 
+        if not args.only_download and not rep.upsert_error:
+            rows = all_rows_by_table["standards_usa" if rep.kind == "usa" else "standards_cadda"]
+            key_fields = usa_key if rep.kind == "usa" else cadda_key
+            rep.upsert_error = validate_rows(rows, key_fields) if rows else "No se extrajeron filas."
+
     print(f"\nTOTAL USA rows (dedup): {len(usa_rows)}")
     print(f"TOTAL CADDA rows (dedup): {len(cadda_rows)}")
 
     # Upsert
-    if args.upsert:
+    if args.upsert and not any(rep.upsert_error for rep in reports):
         for rep in reports:
             if rep.upsert_error:  # si ya falló download/parse
                 continue
@@ -579,6 +643,7 @@ def main() -> int:
             except Exception as e:
                 rep.upsert_error = str(e)
                 print(f"ERROR upsert {table}: {e}", file=sys.stderr)
+                break
 
     # Dump para inspección
     out_json = Path("out/parsed_rows.json")
@@ -600,9 +665,8 @@ def main() -> int:
         elapsed_s=elapsed,
     )
 
-    # Exit code útil: si todo quedó vacío, marcamos error
-    if not args.only_download and (len(usa_rows) + len(cadda_rows) == 0):
-        return 4
+    if any(rep.upsert_error for rep in reports):
+        return 1
 
     return 0
 

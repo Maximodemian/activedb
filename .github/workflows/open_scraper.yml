@@ -1,90 +1,47 @@
-name: Open Scraper (USA + CADDA)
+name: Actualizar USA Motivational
 
 on:
   workflow_dispatch:
-    inputs:
-      scope:
-        description: "Qué correr: all | usa | cadda"
-        required: false
-        default: "all"
-      upsert:
-        description: "Hacer UPSERT a Supabase (true/false)"
-        required: false
-        default: "true"
   schedule:
     - cron: "0 9 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mdv-usa-standards
+  cancel-in-progress: false
 
 jobs:
   scrape:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Debug list repo root
-        run: |
-          echo "PWD: $(pwd)"
-          ls -la
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: "pip"
-
-      - name: Install Java (tabula-py requiere JRE)
+          cache: pip
+      - name: Install Java
         run: |
           sudo apt-get update
           sudo apt-get install -y default-jre
-          java -version
-
-      - name: Install Python dependencies (global requirements)
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Run Open Scraper
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Probar validaciones
+        run: python -m unittest discover -s tests -p test_open_standards.py -q
+      - name: Actualizar marcas USA
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_KEY }}
-          SCOPE: ${{ github.event.inputs.scope }}
-          UPSERT: ${{ github.event.inputs.upsert }}
         run: |
           set -euo pipefail
-
-          if [ -z "${SUPABASE_URL:-}" ]; then
-            echo "::error::Falta secret SUPABASE_URL"
-            exit 3
+          if [ "${SUPABASE_URL%/}" != "https://kwobrcdhsoqfhwjykfsf.supabase.co" ]; then
+            echo "::error::SUPABASE_URL no apunta al proyecto Suite esperado."
+            exit 1
           fi
-          if [ -z "${SUPABASE_SERVICE_ROLE_KEY:-}" ]; then
-            echo "::error::Falta secret SUPABASE_KEY (se usa como SUPABASE_SERVICE_ROLE_KEY)"
-            exit 3
+          if [ -z "${SUPABASE_SERVICE_ROLE_KEY}" ]; then
+            echo "::error::Falta el secret SUPABASE_KEY."
+            exit 1
           fi
-
-          RUN_ARGS=""
-          if [ "${SCOPE:-all}" = "usa" ]; then
-            RUN_ARGS="--run usa_2024_2028_age_group"
-          elif [ "${SCOPE:-all}" = "cadda" ]; then
-            RUN_ARGS="--run cadda_minimas_2023_2024"
-          fi
-
-          UPSERT_ARG=""
-          if [ "${UPSERT:-true}" = "true" ]; then
-            UPSERT_ARG="--upsert"
-          fi
-
-          echo "Running: python scrape_open_standards.py ${RUN_ARGS} ${UPSERT_ARG}"
-          python scrape_open_standards.py ${RUN_ARGS} ${UPSERT_ARG}
-
-      - name: Upload outputs (debug / parsed json / pdfs)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: open-scraper-output
-          path: |
-            out/parsed_rows.json
-            out/debug/**
-            out/pdfs/**
-          if-no-files-found: ignore
+          python -u scrape_open_standards.py --run usa_2024_2028_age_group --upsert
