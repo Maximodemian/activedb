@@ -36,6 +36,9 @@ los otros eventos válidos procesados se conservan. El flujo no modifica
 automáticamente las marcas que muestran los dashboards.
 
 El 6 de diciembre de 2026 la verificación de acceso a Supabase desde GitHub
-Actions pasó, pero dos intentos de consultar Omega desde ese runner agotaron
-el tiempo de espera. La ejecución programada está habilitada, pero su
-funcionamiento de punta a punta aún no está confirmado.
+Actions pasó, pero las consultas a Omega desde ese runner no funcionaron. En un
+diagnóstico, el cliente identificado como `MDV-Omega-Diagnostic/1.0` recibió
+un error HTTP/2 sin respuesta HTTP, mientras una consulta genérica de `curl`
+recibió HTTP 200. No se conoce con certeza la causa. El workflow fue pausado
+manualmente para evitar reintentos automáticos; se necesita un mecanismo de
+acceso autorizado y una ejecución completa exitosa antes de reactivarlo.
