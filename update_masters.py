@@ -1,80 +1,54 @@
 
 #!/usr/bin/env python3
-"""
-USMS Masters NQT Scraper v6.1 (PDF-first, SCY + LCM)
-- Fix: Ensure Women (F) tables are parsed for LCM PDF (and SCY).
-- Fix: Delete only the refreshed keys (season_year+curso+genero) to avoid wiping missing gender.
-- Fix: ciclo populated (set to season_year for Masters).
-- Output schema matches standards_usa: (ciclo, genero, edad, estilo, distancia_m, curso, nivel, tiempo_s, season_year, standard_type)
-
-Designed to run in GitHub Actions.
-"""
+"""Marcas clasificatorias USMS Masters por año y curso (SCY y LCM)."""
 
 import os
 import io
 import re
 import sys
-import datetime
-import smtplib
-from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+import argparse
+import json
+from pathlib import Path
+from typing import Dict, List, Optional
 
 import requests
 import pdfplumber
+from bs4 import BeautifulSoup
 from dotenv import load_dotenv
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
-from supabase import create_client
 
 # ----------------------------
 # Config
 # ----------------------------
 DEFAULT_PDF_SCY = "https://www-usms-hhgdctfafngha6hr.z01.azurefd.net/-/media/usms/pdfs/pool%20national%20championships/2026%20spring%20nationals/2026%20usms%20spring%20nationals%20nqts.pdf"
 DEFAULT_PDF_LCM = "https://www-usms-hhgdctfafngha6hr.z01.azurefd.net/-/media/usms/pdfs/pool%20national%20championships/2025%20summer%20nationals/2025%20usms%20summer%20nationals%20nqts%20v1.pdf"
-
-# Email
-EMAIL_RECEIVER_DEFAULT = "vorrabermauro@gmail.com"
+NQT_PAGE = "https://www.usms.org/events/national-championships/pool-national-championships/national-qualifying-times"
+SUITE_URL = "https://kwobrcdhsoqfhwjykfsf.supabase.co"
 
 load_dotenv()
-SUPABASE_URL = os.environ.get("SUPABASE_URL")
-SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
-if not SUPABASE_URL or not SUPABASE_KEY:
-    print("FATAL: Missing SUPABASE_URL or SUPABASE_KEY env vars.")
-    sys.exit(2)
-
-sb = create_client(SUPABASE_URL, SUPABASE_KEY)
-
-EMAIL_SENDER = os.environ.get("MAIL_USERNAME") or os.environ.get("EMAIL_USER")
-EMAIL_PASSWORD = os.environ.get("MAIL_PASSWORD") or os.environ.get("EMAIL_PASSWORD")
-EMAIL_RECEIVER = os.environ.get("EMAIL_RECEIVER") or EMAIL_RECEIVER_DEFAULT
-
-REQUIRE_BOTH_GENDERS = (os.environ.get("REQUIRE_BOTH_GENDERS") or "").strip().lower() in ("1","true","yes","y")
-
-@dataclass
-class Stats:
-    extracted: int = 0
-    inserted: int = 0
-    deleted: int = 0
-    errors: int = 0
-    by_course_gender: Dict[Tuple[str,str], int] = None  # (curso, genero) -> n
-
-    def __post_init__(self):
-        if self.by_course_gender is None:
-            self.by_course_gender = {}
-
-STATS = Stats()
 
 # ----------------------------
 # Helpers
 # ----------------------------
 UA_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122 Safari/537.36",
-    "Accept": "application/pdf,application/octet-stream;q=0.9,*/*;q=0.8",
+    "User-Agent": "MDV-USMS-NQT/1.0",
+    "Accept": "*/*",
     "Accept-Language": "en-US,en;q=0.9,es;q=0.8",
     "Connection": "keep-alive",
 }
 
-AGE_RE = re.compile(r"\b(18\s*-\s*24|25\s*-\s*29|30\s*-\s*34|35\s*-\s*39|40\s*-\s*44|45\s*-\s*49|50\s*-\s*54|55\s*-\s*59|60\s*-\s*64|65\s*-\s*69|70\s*-\s*74|75\s*-\s*79|80\s*-\s*84|85\s*-\s*89|90\s*-\s*94|95\+)\b")
+EXPECTED_AGES = ["18-24"] + [f"{age}-{age + 4}" for age in range(25, 85, 5)]
+EXPECTED_EVENTS = {
+    "SCY": {(style, distance) for style, distances in {
+        "Freestyle": (50, 100, 200, 500, 1000, 1650),
+        "Backstroke": (50, 100, 200), "Breaststroke": (50, 100, 200),
+        "Butterfly": (50, 100, 200), "IM": (100, 200, 400),
+    }.items() for distance in distances},
+    "LCM": {(style, distance) for style, distances in {
+        "Freestyle": (50, 100, 200, 400, 800, 1500),
+        "Backstroke": (50, 100, 200), "Breaststroke": (50, 100, 200),
+        "Butterfly": (50, 100, 200), "IM": (200, 400),
+    }.items() for distance in distances},
+}
 
 def normalize_age(s: str) -> str:
     s = (s or "").strip().replace("–","-").replace("—","-")
@@ -88,24 +62,24 @@ def clean_time(time_str: str) -> Optional[float]:
     if not t or t.upper() in ("NO","NO TIME","NT","—","-"):
         return None
     t = t.replace("*","").replace("+","").strip()
-    # common: 1:08.00 or 29.35
-    try:
-        if ":" in t:
-            parts = t.split(":")
-            if len(parts) == 2:
-                return float(parts[0]) * 60.0 + float(parts[1])
-            if len(parts) == 3:
-                return float(parts[0]) * 3600.0 + float(parts[1]) * 60.0 + float(parts[2])
-        return float(t)
-    except Exception:
+    if not re.fullmatch(r"\d+(?::\d{1,2}){0,2}(?:\.\d{1,3})?", t):
         return None
+    parts = t.split(":")
+    if len(parts) > 1 and float(parts[-1]) >= 60:
+        return None
+    if len(parts) == 3 and int(parts[1]) >= 60:
+        return None
+    result = 0.0
+    for part in parts:
+        result = result * 60 + float(part)
+    return result
 
 def detect_gender_from_text(page_text_upper: str) -> Optional[str]:
     """Return 'F' if page is clearly Women, 'M' if clearly Men, else None."""
     if not page_text_upper:
         return None
-    has_w = "WOMEN" in page_text_upper
-    has_m = "MEN" in page_text_upper
+    has_w = bool(re.search(r"\bWOMEN\b", page_text_upper))
+    has_m = bool(re.search(r"\bMEN\b", page_text_upper))
     if has_w and not has_m:
         return "F"
     if has_m and not has_w:
@@ -113,47 +87,13 @@ def detect_gender_from_text(page_text_upper: str) -> Optional[str]:
     return None
 
 def gender_order_from_text(page_text_upper: str) -> Optional[List[str]]:
-    """
-    If both WOMEN and MEN appear, decide which comes first in the page text
-    to map table indices deterministically when velocity test is ambiguous.
-    """
+    """Map table order only when the page has one explicit label per gender."""
     if not page_text_upper:
         return None
-    iw = page_text_upper.find("WOMEN")
-    im = page_text_upper.find("MEN")
-    if iw == -1 or im == -1:
+    labels = re.findall(r"\b(WOMEN|MEN)\b", page_text_upper)
+    if len(labels) != 2 or set(labels) != {"WOMEN", "MEN"}:
         return None
-    return ["F","M"] if iw < im else ["M","F"]
-
-def extract_probe_50_free_seconds(table: List[List[str]]) -> float:
-    """
-    Try to extract an indicative time from the table to compare genders
-    (Men should generally have faster 50 Free than Women).
-    Return large number on failure.
-    """
-    try:
-        header_idx = -1
-        for i, row in enumerate(table):
-            row_str = " ".join([str(c) for c in row if c]).upper()
-            if "18-24" in row_str or "18 - 24" in row_str:
-                header_idx = i
-                break
-        if header_idx == -1:
-            return 9999.0
-
-        # Scan for 50 Free row
-        for row in table[header_idx+1:]:
-            row_clean = [str(c).replace("\n"," ").strip().upper() for c in row if c]
-            if not row_clean:
-                continue
-            evt = row_clean[0]
-            if evt.startswith("50") and ("FREE" in evt or "FREESTYLE" in evt):
-                # first age group time
-                t = clean_time(row[1] if len(row) > 1 else None)
-                return t if t is not None else 9999.0
-    except Exception:
-        pass
-    return 9999.0
+    return ["F" if label == "WOMEN" else "M" for label in labels]
 
 def parse_table_rows(table: List[List[str]], curso: str, season_year: str, genero: str) -> List[dict]:
     out: List[dict] = []
@@ -162,13 +102,16 @@ def parse_table_rows(table: List[List[str]], curso: str, season_year: str, gener
     # find header row with age groups
     for idx_row, row in enumerate(table):
         row_str = " ".join([str(c) for c in row if c])
-        if "18-24" in row_str or "18 - 24" in row_str:
+        if (row and str(row[0]).strip().upper() == "EVENT") or "18-24" in row_str or "18 - 24" in row_str:
             header_idx = idx_row
             age_groups = [normalize_age(str(c)) for c in row]
             break
 
     if header_idx == -1:
         return out
+    if age_groups[1:] != EXPECTED_AGES:
+        raise ValueError(f"{curso}/{genero}: encabezados de edad inesperados: {age_groups[1:]}")
+    found_events = set()
 
     for row in table[header_idx+1:]:
         if not row:
@@ -207,17 +150,20 @@ def parse_table_rows(table: List[List[str]], curso: str, season_year: str, gener
         elif "IM" in estilo_raw:
             estilo = "IM"
         else:
-            # skip unknown
-            continue
-        for col_idx in range(1, min(len(row), len(age_groups))):
+            raise ValueError(f"{curso}/{genero}: estilo desconocido: {event_name}")
+        event = (estilo, distancia)
+        if event not in EXPECTED_EVENTS[curso] or event in found_events:
+            raise ValueError(f"{curso}/{genero}: prueba inesperada o duplicada: {event_name}")
+        found_events.add(event)
+        if len(row) != len(age_groups):
+            raise ValueError(f"{curso}/{genero}: columnas incompletas en {event_name}")
+        for col_idx in range(1, len(age_groups)):
             age_range = age_groups[col_idx]
-            if not age_range or not AGE_RE.search(age_range.replace("","")):
-                # still allow common "40-44" etc; age_range is already normalized.
-                pass
-
-            t_seg = clean_time(row[col_idx])
-            if t_seg is None:
+            if row[col_idx].upper() in ("NO TIME", "NT", "—", "-"):
                 continue
+            t_seg = clean_time(row[col_idx])
+            if t_seg is None or t_seg <= 0:
+                raise ValueError(f"{curso}/{genero}: tiempo inválido en {event_name}, {age_range}")
 
             out.append({
                 "ciclo": season_year,              # keep consistent (Masters)
@@ -231,6 +177,8 @@ def parse_table_rows(table: List[List[str]], curso: str, season_year: str, gener
                 "standard_type": "MASTERS",
                 "season_year": season_year
             })
+    if found_events != EXPECTED_EVENTS[curso]:
+        raise ValueError(f"{curso}/{genero}: faltan pruebas: {sorted(EXPECTED_EVENTS[curso] - found_events)}")
     return out
 
 def parse_pdf(pdf_bytes: bytes, curso: str, season_year: str) -> List[dict]:
@@ -251,30 +199,13 @@ def parse_pdf(pdf_bytes: bytes, curso: str, season_year: str) -> List[dict]:
             if len(tables) == 1:
                 g = detect_gender_from_text(page_text_upper) or "X"
                 table_gender[0] = g
+            elif len(tables) == 2:
+                order = gender_order_from_text(page_text_upper)
+                if not order:
+                    raise ValueError(f"{curso}: géneros ambiguos en página {pageno}")
+                table_gender[0], table_gender[1] = order
             else:
-                # If both genders appear on page, try to map by probe times
-                t0 = extract_probe_50_free_seconds(tables[0])
-                t1 = extract_probe_50_free_seconds(tables[1])
-                # debug
-                # print(f"      🧪 p{pageno}: probe t0={t0} t1={t1}")
-                if t0 != 9999.0 and t1 != 9999.0 and t0 != t1:
-                    # faster == Men
-                    if t0 < t1:
-                        table_gender[0], table_gender[1] = "M", "F"
-                    else:
-                        table_gender[0], table_gender[1] = "F", "M"
-                else:
-                    # fallback by text ordering if possible
-                    order = gender_order_from_text(page_text_upper)
-                    if order:
-                        table_gender[0], table_gender[1] = order[0], order[1]
-                    else:
-                        # last resort: assume first Women then Men (common formatting)
-                        table_gender[0], table_gender[1] = "F", "M"
-
-                # any extra tables: mark unknown (they will be skipped if header missing)
-                for i in range(2, len(tables)):
-                    table_gender[i] = detect_gender_from_text(page_text_upper) or "X"
+                raise ValueError(f"{curso}: cantidad inesperada de tablas en página {pageno}")
 
             for i, table in enumerate(tables):
                 genero = table_gender.get(i, "X")
@@ -284,69 +215,65 @@ def parse_pdf(pdf_bytes: bytes, curso: str, season_year: str) -> List[dict]:
                     if g in ("M","F"):
                         genero = g
                     else:
-                        continue
+                        raise ValueError(f"{curso}: género ambiguo en página {pageno}")
 
                 parsed = parse_table_rows(table, curso=curso, season_year=season_year, genero=genero)
                 if parsed:
                     rows.extend(parsed)
     return rows
 
-def send_email(subject: str, body: str):
-    if not EMAIL_SENDER or not EMAIL_PASSWORD:
-        print("⚠️ Email creds missing; skipping email.")
-        return
-    try:
-        msg = MIMEMultipart()
-        msg["From"] = f"Bot de Natación <{EMAIL_SENDER}>"
-        msg["To"] = EMAIL_RECEIVER
-        msg["Subject"] = subject
-        msg.attach(MIMEText(body, "plain"))
-
-        server = smtplib.SMTP("smtp.gmail.com", 587)
-        server.starttls()
-        server.login(EMAIL_SENDER, EMAIL_PASSWORD)
-        server.sendmail(EMAIL_SENDER, EMAIL_RECEIVER, msg.as_string())
-        server.quit()
-        print("📧 Email de reporte enviado correctamente.")
-    except Exception as e:
-        print(f"❌ Error enviando email: {e}")
-
 def fetch_pdf(url: str) -> bytes:
     r = requests.get(url, headers=UA_HEADERS, timeout=60)
     r.raise_for_status()
     return r.content
 
-def delete_existing(keys: List[Tuple[str,str,str]]) -> int:
-    """
-    Delete existing rows only for the extracted keys:
-      (season_year, curso, genero)
-    This prevents wiping Women if Women extraction fails.
-    """
-    deleted_total = 0
-    # de-dup keys
-    keys = sorted(set(keys))
-    for season_year, curso, genero in keys:
-        resp = sb.table("standards_usa") \
-            .delete() \
-            .eq("standard_type", "MASTERS") \
-            .eq("nivel", "NQT") \
-            .eq("season_year", season_year) \
-            .eq("curso", curso) \
-            .eq("genero", genero) \
-            .execute()
-        # supabase-py returns .data with deleted rows (may be None depending)
-        n = len(resp.data) if getattr(resp, "data", None) else 0
-        deleted_total += n
-    return deleted_total
+def parse_nqt_page(html: str) -> List[dict]:
+    soup = BeautifulSoup(html, "html.parser")
+    title_re = re.compile(
+        r"\b(20\d{2})\b.*?\bUSMS\b.*?\bNATIONAL(?:S|\s+CHAMPIONSHIP)?\b"
+        r".*?\b(SCY|LCM)\b.*?\b(WOMEN|MEN)\b", re.I
+    )
+    headings = soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"])
+    sections = {}
+    for heading in headings:
+        match = title_re.search(heading.get_text(" ", strip=True))
+        if not match:
+            continue
+        year, course, label = match.groups()
+        course = course.upper()
+        gender = "F" if label.upper() == "WOMEN" else "M"
+        key = (course, year, gender)
+        if key in sections:
+            raise ValueError(f"Sección USMS duplicada: {key}")
+        table = heading.find_next(
+            lambda tag: tag.name == "table" or (
+                tag.name in ("h1", "h2", "h3", "h4", "h5", "h6")
+                and title_re.search(tag.get_text(" ", strip=True))
+            )
+        )
+        if table is None or table.name != "table":
+            raise ValueError(f"USMS sin tabla para {key}")
+        grid = [
+            [cell.get_text(" ", strip=True) for cell in row.find_all(["th", "td"], recursive=False)]
+            for row in table.find_all("tr")
+        ]
+        sections[key] = grid
 
-def insert_batches(rows: List[dict], batch_size: int = 250) -> int:
-    inserted = 0
-    for i in range(0, len(rows), batch_size):
-        batch = rows[i:i+batch_size]
-        sb.table("standards_usa").insert(batch).execute()
-        inserted += len(batch)
-        print(f"   💉 Insert batch: +{len(batch)} (total={inserted})")
-    return inserted
+    all_rows = []
+    for course in ("SCY", "LCM"):
+        years = [year for found_course, year, _ in sections if found_course == course]
+        if not years:
+            raise ValueError(f"No hay secciones USMS {course}")
+        year = max(years)
+        for gender in ("F", "M"):
+            key = (course, year, gender)
+            if key not in sections:
+                raise ValueError(f"Falta sección USMS {key}")
+            rows = parse_table_rows(sections[key], course, year, gender)
+            if not rows:
+                raise ValueError(f"No hay marcas USMS {key}")
+            all_rows.extend(rows)
+    return all_rows
 
 def summarize(rows: List[dict]) -> str:
     by = {}
@@ -358,17 +285,85 @@ def summarize(rows: List[dict]) -> str:
         lines.append(f"{curso}/{genero}={n}")
     return ", ".join(lines)
 
+def sync_nqt(rows: List[dict], rest_url: str, key: str) -> dict:
+    response = requests.post(
+        rest_url.rstrip("/") + "/rpc/sync_usms_nqt_v1",
+        headers={"apikey": key, "Authorization": f"Bearer {key}"},
+        json={"p_rows": rows}, timeout=(10, 90), allow_redirects=False,
+    )
+    response.raise_for_status()
+    if response.status_code != 200:
+        raise ValueError(f"Respuesta inesperada de Supabase: HTTP {response.status_code}")
+    result = response.json()
+    if (not isinstance(result, dict) or result.get("processed") != len(rows)
+            or not isinstance(result.get("removed"), int) or result["removed"] < 0):
+        raise ValueError("Respuesta inesperada de sincronización USMS.")
+    verify_nqt(rows, rest_url, key)
+    return result
+
+def verify_nqt(rows: List[dict], rest_url: str, key: str) -> None:
+    fields = ("season_year", "curso", "genero", "edad", "estilo", "distancia_m", "nivel", "tiempo_s")
+    for course, year in sorted({(row["curso"], row["season_year"]) for row in rows}):
+        response = requests.get(
+            rest_url.rstrip("/") + "/standards_usa",
+            headers={"apikey": key, "Authorization": f"Bearer {key}"},
+            params={"select": ",".join(fields), "standard_type": "eq.MASTERS", "nivel": "eq.NQT",
+                    "curso": "eq." + course, "season_year": "eq." + year, "limit": 1000},
+            timeout=(10, 40), allow_redirects=False,
+        )
+        response.raise_for_status()
+        if response.status_code != 200:
+            raise ValueError(f"Respuesta inesperada al verificar USMS: HTTP {response.status_code}")
+        data = response.json()
+        if not isinstance(data, list):
+            raise ValueError("Respuesta inesperada al verificar USMS.")
+        expected = {tuple(row[field] for field in fields) for row in rows
+                    if row["curso"] == course and row["season_year"] == year}
+        actual = {tuple(row[field] for field in fields) for row in data}
+        if not expected.issubset(actual):
+            raise ValueError(f"Las marcas persistidas no coinciden con USMS para {course}/{year}.")
+
 def main():
-    print("🦈 USMS Masters NQT Scraper v6.1 (PDF-first, SCY + LCM, gender-safe)")
+    errors = 0
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dry-run", action="store_true", help="Analizar sin conectar a Supabase")
+    mode.add_argument("--upsert", action="store_true", help="Sincronizar las tablas HTML oficiales")
+    parser.add_argument("--source", choices=("html", "pdf"), default="html",
+                        help="Fuente oficial actual o PDFs históricos configurados")
+    parser.add_argument("--output", type=Path, help="Guardar las marcas extraídas para inspección")
+    args = parser.parse_args()
+    if args.upsert and (args.source != "html" or args.output):
+        parser.error("--upsert solo admite la fuente HTML y no admite --output")
+    url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if args.upsert and (url != SUITE_URL or not key):
+        print("FATAL: se requieren credenciales de servicio del proyecto Suite.")
+        return 1
+    print("🦈 USMS Masters NQT: SCY y LCM")
+    if args.source == "html":
+        try:
+            response = requests.get(NQT_PAGE, headers=UA_HEADERS, timeout=60)
+            response.raise_for_status()
+            all_rows = parse_nqt_page(response.text)
+            if report_preview(all_rows, args.output):
+                return 1
+            if args.upsert:
+                result = sync_nqt(all_rows, url + "/rest/v1", key)
+                print(f"USMS sincronizado: {result['processed']} marcas, {result['removed']} retiradas.")
+            return 0
+        except (requests.RequestException, OSError, ValueError, KeyError) as e:
+            print(f"❌ USMS HTML: {e}")
+            return 1
+
     pdf_scy = os.environ.get("PDF_URL_SCY") or DEFAULT_PDF_SCY
     pdf_lcm = os.environ.get("PDF_URL_LCM") or DEFAULT_PDF_LCM
     # Allow explicit season years; else infer from URL path (first 4-digit year found)
     season_scy = os.environ.get("SEASON_YEAR_SCY") or (re.search(r"(20\d{2})", pdf_scy) or [None])[0]
     season_lcm = os.environ.get("SEASON_YEAR_LCM") or (re.search(r"(20\d{2})", pdf_lcm) or [None])[0]
-    # If inference failed, fallback to current year
-    now_year = str(datetime.datetime.now().year)
-    season_scy = season_scy or now_year
-    season_lcm = season_lcm or now_year
+    if not season_scy or not season_lcm or not re.fullmatch(r"20\d{2}", season_scy) or not re.fullmatch(r"20\d{2}", season_lcm):
+        print("FATAL: no se pudo identificar la temporada de ambos PDFs.")
+        return 1
 
     print(f"   SCY PDF: {pdf_scy}")
     print(f"   LCM PDF: {pdf_lcm}")
@@ -380,7 +375,7 @@ def main():
         all_rows.extend(scy_rows)
         print(f"   ✅ SCY extracted={len(scy_rows)} | {summarize(scy_rows)}")
     except Exception as e:
-        STATS.errors += 1
+        errors += 1
         print(f"❌ SCY scrape failed: {e}")
 
     try:
@@ -389,49 +384,36 @@ def main():
         all_rows.extend(lcm_rows)
         print(f"   ✅ LCM extracted={len(lcm_rows)} | {summarize(lcm_rows)}")
     except Exception as e:
-        STATS.errors += 1
+        errors += 1
         print(f"❌ LCM scrape failed: {e}")
 
-    # Basic sanity check
-    if not all_rows:
-        msg = "FAILURE: 0 rows extracted."
+    if errors or not all_rows:
+        msg = "FAILURE: falló una fuente o no se extrajeron filas."
         print(msg)
-        send_email("🔴 USMS Masters NQT v6.1 FAILURE (0 rows)", msg)
-        sys.exit(1)
+        return 1
 
-    # Optional: enforce both genders presence per course
-    if REQUIRE_BOTH_GENDERS:
-        for curso in ("SCY","LCM"):
-            has_m = any(r["curso"] == curso and r["genero"] == "M" for r in all_rows)
-            has_f = any(r["curso"] == curso and r["genero"] == "F" for r in all_rows)
-            if not (has_m and has_f):
-                msg = f"FAILURE: Missing gender in {curso}: has_m={has_m} has_f={has_f}"
-                print(msg)
-                send_email("🔴 USMS Masters NQT v6.1 FAILURE (missing gender)", msg)
-                sys.exit(1)
+    return report_preview(all_rows, args.output)
 
-    # Update stats
-    STATS.extracted = len(all_rows)
-    for r in all_rows:
-        STATS.by_course_gender[(r["curso"], r["genero"])] = STATS.by_course_gender.get((r["curso"], r["genero"]), 0) + 1
+def report_preview(all_rows: List[dict], output: Optional[Path] = None) -> int:
+    for curso in ("SCY","LCM"):
+        has_m = any(r["curso"] == curso and r["genero"] == "M" for r in all_rows)
+        has_f = any(r["curso"] == curso and r["genero"] == "F" for r in all_rows)
+        if not (has_m and has_f):
+            msg = f"FAILURE: Missing gender in {curso}: has_m={has_m} has_f={has_f}"
+            print(msg)
+            return 1
 
-    # Delete only the refreshed keys (season_year, curso, genero)
-    keys = sorted(set((r["season_year"], r["curso"], r["genero"]) for r in all_rows))
-    deleted = delete_existing(keys)
-    STATS.deleted = deleted
-
-    inserted = insert_batches(all_rows, batch_size=250)
-    STATS.inserted = inserted
-
-    summary = [
-        f"[USMS_MASTERS_NQT v6.1] SUCCESS",
-        f"Extracted={STATS.extracted} Inserted={STATS.inserted} Deleted={STATS.deleted} Errors={STATS.errors}",
-        f"Breakdown: {', '.join([f'{k[0]}/{k[1]}={v}' for k,v in sorted(STATS.by_course_gender.items())])}",
-        f"Keys refreshed: {keys}",
-    ]
-    msg = "\n".join(summary)
-    print(msg)
-    send_email("🟢 USMS Masters NQT v6.1 SUCCESS", msg)
+    identities = [(r["curso"], r["genero"], r["edad"], r["estilo"], r["distancia_m"]) for r in all_rows]
+    if len(set(identities)) != len(identities):
+        print("FAILURE: filas Masters duplicadas.")
+        return 1
+    seasons = sorted({(r["curso"], r["season_year"]) for r in all_rows})
+    print(f"Temporadas: {seasons}")
+    print(f"Marcas analizadas: {summarize(all_rows)}")
+    if output:
+        output.write_text(json.dumps(all_rows, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"Resultados: {output}")
+    return 0
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

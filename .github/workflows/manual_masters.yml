@@ -1,35 +1,33 @@
-name: Actualizar Masters USA (Manual)
+name: Actualizar Masters USA
 
 on:
-  schedule:
-    # A las 09:00 UTC el día 1 de cada mes
-    - cron: '0 9 1 * *'
   workflow_dispatch:
+  schedule:
+    - cron: "0 10 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mdv-masters-nqt
+  cancel-in-progress: false
 
 jobs:
   run-masters-script:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Checkout repo
-        uses: actions/checkout@v3
-
-      - name: Setup Python
-        uses: actions/setup-python@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-
-      - name: Install dependencies
+          python-version: "3.11"
+          cache: pip
+      - name: Install Python dependencies
         run: python -m pip install -r requirements.txt
-
-      - name: Run Masters Scrape (PDF-first)
+      - name: Probar validaciones
+        run: python -m unittest discover -s tests -p test_update_masters.py -q
+      - name: Sincronizar USMS NQT
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
-          MAIL_USERNAME: ${{ secrets.EMAIL_USER }}
-          MAIL_PASSWORD: ${{ secrets.EMAIL_PASS }}
-          # Fuerza modo PDF (evita 403 del HTML desde GitHub Actions)
-          FETCH_MODE: pdf
-          # Overrides (pueden dejarse así o mover a secrets si querés)
-          USMS_SCY_PDF_URL: https://www-usms-hhgdctfafngha6hr.z01.azurefd.net/-/media/usms/pdfs/pool%20national%20championships/2026%20spring%20nationals/2026%20usms%20spring%20nationals%20nqts.pdf
-          USMS_LCM_PDF_URL: https://www-usms-hhgdctfafngha6hr.z01.azurefd.net/-/media/usms/pdfs/pool%20national%20championships/2025%20summer%20nationals/2025%20usms%20summer%20nationals%20nqts%20v1.pdf
-        run: python update_masters.py
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUITE_SCRAPER_SERVICE_ROLE_KEY }}
+        run: python -u update_masters.py --upsert
