@@ -29,9 +29,19 @@ jobs:
     steps:
       - name: Comprobar respuesta HTTPS de Omega
         run: |
+          set +e
+          echo "Prueba con identificacion del scraper:"
+          curl --silent --show-error --fail --max-time 25 --output /dev/null \
+            --user-agent "MDV-Omega-Diagnostic/1.0" \
+            --write-out 'HTTP %{http_code}; DNS %{time_namelookup}s; conexion %{time_connect}s; TLS %{time_appconnect}s; primer byte %{time_starttransfer}s; total %{time_total}s\n' \
+            https://www.omegatiming.com/sports-timing-live-results/2026
+          scraper_status=$?
+          echo "Prueba con curl:"
           curl --silent --show-error --fail --max-time 25 --output /dev/null \
             --write-out 'HTTP %{http_code}; DNS %{time_namelookup}s; conexion %{time_connect}s; TLS %{time_appconnect}s; primer byte %{time_starttransfer}s; total %{time_total}s\n' \
             https://www.omegatiming.com/sports-timing-live-results/2026
+          curl_status=$?
+          if [ "$scraper_status" -ne 0 ] || [ "$curl_status" -ne 0 ]; then exit 1; fi
   scrape:
     if: ${{ !inputs.network_only }}
     runs-on: ubuntu-latest
