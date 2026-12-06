@@ -33,7 +33,7 @@ jobs:
       - name: Actualizar marcas USA
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUITE_SCRAPER_SERVICE_ROLE_KEY }}
         run: |
           set -euo pipefail
           if [ "${SUPABASE_URL%/}" != "https://kwobrcdhsoqfhwjykfsf.supabase.co" ]; then
@@ -41,7 +41,7 @@ jobs:
             exit 1
           fi
           if [ -z "${SUPABASE_SERVICE_ROLE_KEY}" ]; then
-            echo "::error::Falta el secret SUPABASE_KEY."
+            echo "::error::Falta el secret SUITE_SCRAPER_SERVICE_ROLE_KEY."
             exit 1
           fi
           python -u scrape_open_standards.py --run usa_2024_2028_age_group --upsert

@@ -27,7 +27,7 @@ Notas:
   `--run usa_2024_2028_age_group --upsert`. La carga CADDA y la carga
   simultánea de ambas fuentes están bloqueadas. El workflow de USA está
   preparado para carga manual y semanal, comprueba el destino Suite y exige
-  los secretos `SUPABASE_URL` y `SUPABASE_KEY`. Su ejecución depende de que
+  los secretos `SUPABASE_URL` y `SUITE_SCRAPER_SERVICE_ROLE_KEY`. Su ejecución depende de que
   esté habilitado y de que los secretos correspondan al proyecto Suite.
 - La prueba local de USA usó PostgreSQL/PostgREST aislados: la carga se repitió
   sin cambiar filas ni identificadores y un error de base revirtió la petición

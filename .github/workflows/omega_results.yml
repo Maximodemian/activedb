@@ -34,7 +34,7 @@ jobs:
       - name: Guardar resultados separados de los records
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.OMEGA_SUPABASE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUITE_SCRAPER_SERVICE_ROLE_KEY }}
           CHECK_ONLY: ${{ inputs.check_only }}
         run: |
           set -euo pipefail
@@ -43,7 +43,7 @@ jobs:
             exit 1
           fi
           if [ -z "${SUPABASE_SERVICE_ROLE_KEY}" ]; then
-            echo "::error::Falta el secret OMEGA_SUPABASE_KEY."
+            echo "::error::Falta el secret SUITE_SCRAPER_SERVICE_ROLE_KEY."
             exit 1
           fi
           python -u omega_supabase.py --check-connection
