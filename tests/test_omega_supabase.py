@@ -86,6 +86,21 @@ class OmegaSupabaseTests(unittest.TestCase):
             self.assertEqual(omega.main(["--url", "https://www.omegatiming.com/a",
                                          "--url", "https://www.omegatiming.com/b"]), 1)
 
+    def test_check_connection_uses_credentials_without_writing(self):
+        response = Mock(status_code=200)
+        response.json.return_value = [{"source_url": "https://www.omegatiming.com/File/a.lef"}]
+        with patch.dict(os.environ, {"SUPABASE_URL": omega.SUITE_URL,
+                                    "SUPABASE_SERVICE_ROLE_KEY": "key"}), \
+             patch.object(omega.requests, "get", return_value=response) as read, \
+             patch.object(omega.requests, "post") as write, redirect_stdout(StringIO()):
+            self.assertEqual(omega.main(["--check-connection"]), 0)
+            self.assertEqual(read.call_args.kwargs["headers"]["Authorization"], "Bearer key")
+            write.assert_not_called()
+        response.status_code = 302
+        with patch.object(omega.requests, "get", return_value=response):
+            with self.assertRaisesRegex(ValueError, "Respuesta inesperada"):
+                omega.check_connection("https://supabase.test/rest/v1", "key")
+
     @unittest.skipUnless(os.environ.get("OMEGA_TEST_REST_URL"), "PostgREST aislado no configurado")
     def test_isolated_postgrest_insert_repeat_and_correction(self):
         url = os.environ["OMEGA_TEST_REST_URL"]

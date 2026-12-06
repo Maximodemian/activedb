@@ -40,4 +40,5 @@ jobs:
             echo "::error::Falta el secret SUPABASE_KEY."
             exit 1
           fi
+          python -u omega_supabase.py --check-connection
           python -u omega_supabase.py --discover --upsert

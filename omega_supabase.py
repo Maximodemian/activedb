@@ -139,20 +139,40 @@ def store(row, rest_url, key):
     return "verificada en Supabase"
 
 
+def check_connection(rest_url, key):
+    response = requests.get(
+        rest_url.rstrip("/") + "/omega_result_snapshots",
+        headers={"apikey": key, "Authorization": f"Bearer {key}"},
+        params={"select": "source_url", "limit": 1},
+        timeout=(10, 40), allow_redirects=False,
+    )
+    response.raise_for_status()
+    if response.status_code != 200 or not isinstance(response.json(), list):
+        raise ValueError("Respuesta inesperada al verificar Supabase.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--url", action="append", help="Pagina o archivo LENEX de Omega; repetible")
     source.add_argument("--discover", action="store_true", help="Buscar eventos terminados en los ultimos 14 dias")
+    source.add_argument("--check-connection", action="store_true", help="Comprobar acceso de lectura a la tabla")
     parser.add_argument("--upsert", action="store_true", help="Guardar en Supabase")
     args = parser.parse_args(argv)
     try:
         supabase_url = os.environ.get("SUPABASE_URL", "").rstrip("/")
         key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
-        if args.upsert and (not supabase_url or not key):
+        needs_credentials = args.upsert or args.check_connection
+        if needs_credentials and (not supabase_url or not key):
             raise ValueError("Se requieren SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY.")
-        if args.upsert and supabase_url != SUITE_URL:
+        if needs_credentials and supabase_url != SUITE_URL:
             raise ValueError("SUPABASE_URL no apunta al proyecto Suite esperado.")
+        if args.check_connection:
+            if args.upsert:
+                raise ValueError("--check-connection no admite --upsert.")
+            check_connection(supabase_url + "/rest/v1", key)
+            print("Acceso a la tabla Omega verificado en Supabase.")
+            return 0
         urls = args.url or discover(datetime.now(timezone.utc).date())
         if not urls:
             print("No se encontraron competiciones de natacion finalizadas en los ultimos 14 dias.")
