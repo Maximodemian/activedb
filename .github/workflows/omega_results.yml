@@ -7,6 +7,10 @@ on:
         description: "Solo verificar acceso a Supabase"
         type: boolean
         default: false
+      network_only:
+        description: "Diagnosticar conectividad con Omega sin credenciales"
+        type: boolean
+        default: false
   schedule:
     - cron: "30 9 * * *"
 
@@ -18,7 +22,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  network-diagnostics:
+    if: ${{ inputs.network_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Comprobar respuesta HTTPS de Omega
+        run: |
+          curl --silent --show-error --fail --max-time 25 --output /dev/null \
+            --write-out 'HTTP %{http_code}; DNS %{time_namelookup}s; conexion %{time_connect}s; TLS %{time_appconnect}s; primer byte %{time_starttransfer}s; total %{time_total}s\n' \
+            https://www.omegatiming.com/sports-timing-live-results/2026
   scrape:
+    if: ${{ !inputs.network_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
