@@ -34,3 +34,8 @@ correcciones publicadas fuera de esa ventana; para esos casos se puede indicar
 la URL manualmente. Un evento sin LENEX válido causa fallo de la ejecución:
 los otros eventos válidos procesados se conservan. El flujo no modifica
 automáticamente las marcas que muestran los dashboards.
+
+El 6 de diciembre de 2026 la verificación de acceso a Supabase desde GitHub
+Actions pasó, pero dos intentos de consultar Omega desde ese runner agotaron
+el tiempo de espera. La ejecución programada está habilitada, pero su
+funcionamiento de punta a punta aún no está confirmado.
