@@ -1,34 +1,39 @@
-name: Auto Clasificación Corte (CADDA - USA)
+name: Diagnóstico clasificación de corte
 
 on:
-  schedule:
-    # Ejecutar a las 10:00 UTC el día 1 de cada mes
-    - cron: '0 10 1 * *'
-  workflow_dispatch: # Botón para ejecución manual
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Fuente a diagnosticar
+        required: true
+        type: choice
+        options:
+          - cadda
+          - international
+          - lima-2027
+          - budapest-2027
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mdv-clasificacion-diagnostic
+  cancel-in-progress: false
 
 jobs:
-  update-clasificacion:
+  diagnostic:
     runs-on: ubuntu-latest
-    
+    timeout-minutes: 15
     steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          python-version: '3.9'
-          cache: 'pip'
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          # Aseguramos librerías específicas de PDF y Scraping
-          pip install pdfplumber beautifulsoup4
-
-      - name: Run Clasificación Corte Script
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Probar validaciones
+        run: python -m unittest discover -s tests -p test_update_clasificacion_corte.py -q
+      - name: Analizar sin escritura
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
-        run: python update_clasificacion_corte.py
+          SOURCE: ${{ inputs.source }}
+        run: python -u update_clasificacion_corte.py --dry-run --source "$SOURCE"
