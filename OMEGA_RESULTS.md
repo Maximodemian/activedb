@@ -24,7 +24,9 @@ La creación de la tabla está en `sql/omega_result_snapshots.sql`; se aplicó a
 proyecto Suite `kwobrcdhsoqfhwjykfsf`. La carga inicial incluyó Beijing 2026
 (2792 resultados), Austin 2026 (2239) y Singapur 2025 (2790).
 
-El workflow Omega busca diariamente en el índice de Omega competiciones de
+El workflow Omega puede ejecutarse manualmente con `check_only` para comprobar
+el acceso a Supabase sin consultar Omega. Su programación diaria busca en el
+índice de Omega competiciones de
 natación terminadas en los últimos 14 días. No cubre competiciones que no
 estén en ese índice, XML que no sea LENEX 3.0, récords de parciales ni
 correcciones publicadas fuera de esa ventana; para esos casos se puede indicar

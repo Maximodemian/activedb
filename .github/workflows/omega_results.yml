@@ -2,6 +2,11 @@ name: Recopilar resultados Omega
 
 on:
   workflow_dispatch:
+    inputs:
+      check_only:
+        description: "Solo verificar acceso a Supabase"
+        type: boolean
+        default: false
   schedule:
     - cron: "30 9 * * *"
 
@@ -30,6 +35,7 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_KEY }}
+          CHECK_ONLY: ${{ inputs.check_only }}
         run: |
           set -euo pipefail
           if [ "${SUPABASE_URL%/}" != "https://kwobrcdhsoqfhwjykfsf.supabase.co" ]; then
@@ -41,4 +47,6 @@ jobs:
             exit 1
           fi
           python -u omega_supabase.py --check-connection
-          python -u omega_supabase.py --discover --upsert
+          if [ "${CHECK_ONLY}" != "true" ]; then
+            python -u omega_supabase.py --discover --upsert
+          fi
