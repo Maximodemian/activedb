@@ -16,6 +16,8 @@ un tiempo no garantiza selección: rigen cupos, períodos, condiciones y demás
 criterios de las normas oficiales. Las tablas se verifican por género, prueba,
 cobertura y estructura; cambios del documento pueden exigir adaptar el parser.
 Las URL están fijadas a 2027 y no descubren automáticamente normas futuras.
+Ambos diagnósticos se ejecutaron con éxito en GitHub Actions el 6 de diciembre
+de 2026.
 
 La carga sigue bloqueada: `clasificacion_corte` no conserva la procedencia ni
 los períodos de vigencia, y el dashboard actual no comunica las condiciones de
