@@ -35,7 +35,9 @@ Notas:
   las 5364 marcas coinciden con la fuente analizada, se conservaron los IDs
   existentes y no cambiaron las demás filas. Antes de cargar se guardó una
   copia privada de toda la tabla; se comprobó su restauración en PostgreSQL
-  aislado. La prueba no verifica una restauración integral de Supabase.
+  aislado. La prueba no verifica una restauración integral de Supabase. Una
+  ejecución posterior de GitHub Actions procesó las 5364 marcas y completó el
+  upsert el 6 de diciembre de 2026.
 - El upsert no elimina filas antiguas o incompletas: su revisión y eventual
   limpieza requieren un respaldo y un plan de recuperación antes de producción.
 - Quedaron intactas 325 filas antiguas de AGE_GROUP sin género o edad.

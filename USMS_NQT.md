@@ -24,4 +24,5 @@ comprueba los valores persistidos. Los PDF históricos se pueden examinar con
 La primera carga en Suite incluyó 468 marcas SCY 2027 y 436 LCM 2026. El
 workflow `Actualizar Masters USA` usa `SUPABASE_URL` y
 `SUITE_SCRAPER_SERVICE_ROLE_KEY`; está programado semanalmente y puede
-ejecutarse manualmente.
+ejecutarse manualmente. El 6 de diciembre de 2026 una ejecución de GitHub
+Actions sincronizó y verificó las 904 marcas sin retirar ninguna.
