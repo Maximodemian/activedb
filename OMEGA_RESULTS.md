@@ -41,4 +41,9 @@ diagnóstico, el cliente identificado como `MDV-Omega-Diagnostic/1.0` recibió
 un error HTTP/2 sin respuesta HTTP, mientras una consulta genérica de `curl`
 recibió HTTP 200. No se conoce con certeza la causa. El workflow fue pausado
 manualmente para evitar reintentos automáticos; se necesita un mecanismo de
-acceso autorizado y una ejecución completa exitosa antes de reactivarlo.
+acceso autorizado y una ejecución completa exitosa antes de reactivarlo. Una
+nueva prueba el mismo día reprodujo el error HTTP/2 con el cliente identificado
+y HTTP 200 con `curl`, sin aclarar si se trata de un bloqueo o una falla técnica.
+Para consultar un acceso estable o reportar el diagnóstico se puede contactar a
+[Swiss Timing](https://www.swisstiming.com/Company/ContactCorgemont)
+(`info@swisstiming.com`), que distribuye resultados de competiciones.
